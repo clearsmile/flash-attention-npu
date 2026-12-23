@@ -12,10 +12,13 @@ from urllib.parse import urlsplit
 from obs import ObsClient, PutObjectHeader
 
 
-STAGING_PREFIX = "pypi/packages/ascend/repos/pypi/nightly/flash-attention-npu"
+STAGING_PREFIX = "pypi/packages/ascend/repos/pypi/nightly/flash-attn-npu"
 PUBLISH_PREFIX = "pypi/packages/ascend/repos/pypi/flash-attn-npu"
 LATEST = f"{PUBLISH_PREFIX}/latest/buildinfo.json"
-WHEEL_NAME = re.compile(r"flash_attn_npu-.*\+nightly(\d+)a(\d+)-.*-linux_(aarch64|x86_64)\.whl")
+WHEEL_NAME = re.compile(
+    r"flash_attn_npu-.*\+nightly(?P<timestamp>\d{14})r(?P<run_id>\d+)a(?P<attempt>\d+)"
+    r"[^-]*-.*-linux_(?P<arch>aarch64|x86_64)\.whl"
+)
 
 
 def check_response(response, key):
@@ -46,14 +49,21 @@ def upload_release_wheel(client, bucket, key, wheel):
 
 def publish_latest(client, bucket, wheels):
     parsed = [WHEEL_NAME.fullmatch(wheel.name) for wheel in wheels]
-    if any(match is None for match in parsed) or {match[3] for match in parsed} != {
+    if any(match is None for match in parsed) or {match.group("arch") for match in parsed} != {
         "aarch64",
         "x86_64",
     }:
         raise ValueError("Expected one aarch64 Nightly wheel and one x86_64 Nightly wheel")
-    run_id, attempt = parsed[0][1], parsed[0][2]
-    if run_id != os.environ["GITHUB_RUN_ID"] or any(
-        match.group(1, 2) != (run_id, attempt) for match in parsed
+    timestamp = parsed[0].group("timestamp")
+    run_id = parsed[0].group("run_id")
+    attempt = parsed[0].group("attempt")
+    if (
+        run_id != os.environ["GITHUB_RUN_ID"]
+        or any(
+            (match.group("timestamp"), match.group("run_id"), match.group("attempt"))
+            != (timestamp, run_id, attempt)
+            for match in parsed
+        )
     ):
         raise ValueError(
             "Wheels must come from the same build attempt of this run; rerun both builds"
@@ -71,7 +81,7 @@ def publish_latest(client, bucket, wheels):
     entries = {}
     for wheel, match in zip(wheels, parsed):
         key = f"{PUBLISH_PREFIX}/releases/{run_id}-{attempt}/{wheel.name}"
-        entries[match[3]] = upload_release_wheel(client, bucket, key, wheel)
+        entries[match.group("arch")] = upload_release_wheel(client, bucket, key, wheel)
 
     # One object changes only after both wheels can be read back. Consumers use
     # its exact keys and must not choose the two architectures independently.
